@@ -237,20 +237,6 @@ try {
 catch {
     Write-Log $_.Exception.Message 'ERROR'
     exit 1
-}) {
-            Write-Log "Ignoring unexpected repository file type: '$fileName'." 'WARN'
-        }
-
-        $files[$fileName] = $item
-    }
-
-    $returnedNames = @($files.Keys | Sort-Object)
-    if ($returnedNames.Count -gt 0) {
-        Write-Log "GitHub files returned: $($returnedNames -join ', ')"
-    } else {
-        Write-Log 'GitHub repository listing contained no usable file entries.' 'WARN'
-    }
-
     $scheduleUri = "https://raw.githubusercontent.com/$RepositoryOwner/$RepositoryName/$Branch/schedule.json"
     try {
         $schedule = Invoke-RestMethod -Uri $scheduleUri -Headers @{ 'User-Agent'='SSHT-BrandingManager' } -Method Get
