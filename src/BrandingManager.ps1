@@ -14,7 +14,8 @@ $StateKey = 'HKLM:\SOFTWARE\SouthSeas\Branding'
 $PolicyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization'
 $LogPath = Join-Path $CacheDirectory 'Branding.log'
 $BackupPath = Join-Path $CacheDirectory 'PolicyBackup.json'
-$Version = '0.1.0'
+$Version = '0.2.0'
+$ApiHeaders = @{ 'User-Agent'='SSHT-BrandingManager'; 'Accept'='application/vnd.github+json' }
 
 function Write-Log {
     param([string]$Message,[ValidateSet('INFO','WARN','ERROR')][string]$Level='INFO')
@@ -26,20 +27,87 @@ function Write-Log {
     } catch { Write-Output "WARN: Log write failed: $($_.Exception.Message)" }
 }
 
-function Get-SelectedImage {
-    $uri = "https://api.github.com/repos/$RepositoryOwner/$RepositoryName/contents?ref=$Branch"
-    $items = Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent'='SSHT-BrandingManager'; 'Accept'='application/vnd.github+json' } -Method Get
-    $images = @($items | Where-Object { $_.type -eq 'file' -and $_.name -match '\.(png|jpe?g|bmp)$' -and $_.download_url })
-    $priority = @()
-    foreach ($item in $images) {
-        if ($item.name -match '^(\d+)-.+\.(png|jpe?g|bmp)$') {
-            $priority += [pscustomobject]@{ Name=$item.name; Number=[long]$Matches[1]; Url=$item.download_url; BlobSha=$item.sha }
-        }
+function Get-NZToday {
+    $zone = [TimeZoneInfo]::FindSystemTimeZoneById('New Zealand Standard Time')
+    return [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow,$zone).Date
+}
+
+function Test-CampaignActive {
+    param($Campaign,[datetime]$Today)
+    $start = [datetime]::ParseExact([string]$Campaign.startDate,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    $end = [datetime]::ParseExact([string]$Campaign.endDate,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    if ($end -lt $start -and $Campaign.recurrence -ne 'yearly') { throw "Campaign '$($Campaign.name)' has an end date before its start date." }
+    if ($Campaign.recurrence -eq 'none') { return ($Today -ge $start.Date -and $Today -le $end.Date) }
+    if ($Campaign.recurrence -ne 'yearly') { throw "Campaign '$($Campaign.name)' has unsupported recurrence '$($Campaign.recurrence)'." }
+
+    $startMonthDay = $start.ToString('MM-dd')
+    $endMonthDay = $end.ToString('MM-dd')
+    foreach ($year in @($Today.Year - 1,$Today.Year)) {
+        $candidateStart = [datetime]::ParseExact("$year-$startMonthDay",'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+        $endYear = if ($endMonthDay -lt $startMonthDay) { $year + 1 } else { $year }
+        $candidateEnd = [datetime]::ParseExact("$endYear-$endMonthDay",'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+        if ($Today -ge $candidateStart -and $Today -le $candidateEnd) { return $true }
     }
-    if ($priority.Count -gt 0) { return ($priority | Sort-Object Number,Name | Select-Object -First 1) }
-    $fallback = $images | Where-Object { $_.name -ieq 'lockscreen.png' } | Select-Object -First 1
-    if ($fallback) { return [pscustomobject]@{ Name=$fallback.name; Number=$null; Url=$fallback.download_url; BlobSha=$fallback.sha } }
-    throw "No numbered priority image or lockscreen.png found in $RepositoryOwner/$RepositoryName."
+    return $false
+}
+
+function Get-SelectedImage {
+    $rootUri = "https://api.github.com/repos/$RepositoryOwner/$RepositoryName/contents?ref=$Branch"
+    $items = @(Invoke-RestMethod -Uri $rootUri -Headers $ApiHeaders -Method Get)
+    $files = @{}
+    foreach ($item in $items) {
+        if ($item.type -eq 'file') { $files[[string]$item.name] = $item }
+    }
+
+    $scheduleUri = "https://raw.githubusercontent.com/$RepositoryOwner/$RepositoryName/$Branch/schedule.json"
+    try {
+        $schedule = Invoke-RestMethod -Uri $scheduleUri -Headers @{ 'User-Agent'='SSHT-BrandingManager' } -Method Get
+        if (-not $schedule.defaultImage -or -not $schedule.campaigns) { throw 'Schedule is missing defaultImage or campaigns.' }
+        $today = Get-NZToday
+        Write-Log "Schedule loaded. New Zealand date: $($today.ToString('yyyy-MM-dd'))."
+
+        $active = @()
+        foreach ($campaign in @($schedule.campaigns)) {
+            foreach ($property in @('name','image','startDate','endDate','recurrence','priority','enabled')) {
+                if ($null -eq $campaign.$property) { throw "Campaign entry is missing '$property'." }
+            }
+            if ($campaign.priority -notin @(1,2)) { throw "Campaign '$($campaign.name)' has invalid priority. Only 1 or 2 is allowed." }
+            if ($campaign.recurrence -notin @('none','yearly')) { throw "Campaign '$($campaign.name)' has invalid recurrence." }
+            if ($campaign.enabled -eq $true -and (Test-CampaignActive -Campaign $campaign -Today $today)) {
+                $active += $campaign
+            }
+        }
+
+        if ($active.Count -gt 0) {
+            $topPriority = ($active | Measure-Object -Property priority -Minimum).Minimum
+            $winners = @($active | Where-Object { $_.priority -eq $topPriority })
+            if ($winners.Count -ne 1) {
+                Write-Log "More than one active campaign has priority $topPriority. Using default image to avoid guessing." 'WARN'
+                $chosenName = [string]$schedule.defaultImage
+            } else {
+                $chosenName = [string]$winners[0].image
+                Write-Log "Active campaign: $($winners[0].name) (priority $topPriority)."
+            }
+        } else {
+            Write-Log 'No active campaign. Using default image.'
+            $chosenName = [string]$schedule.defaultImage
+        }
+    } catch {
+        Write-Log "Schedule unavailable or invalid: $($_.Exception.Message). Using lockscreen.png fallback." 'WARN'
+        $chosenName = 'lockscreen.png'
+    }
+
+    if (-not $files.ContainsKey($chosenName)) {
+        Write-Log "Selected image '$chosenName' is missing from GitHub. Trying lockscreen.png fallback." 'WARN'
+        $chosenName = 'lockscreen.png'
+    }
+    if (-not $files.ContainsKey($chosenName)) {
+        throw "Neither the selected image nor lockscreen.png exists in the repository. Existing Windows policy will be left unchanged."
+    }
+
+    $item = $files[$chosenName]
+    if ($item.name -notmatch '\.(png|jpe?g|bmp)$' -or -not $item.download_url) { throw "Selected file '$chosenName' is not a supported image." }
+    return [pscustomobject]@{ Name=$item.name; Url=$item.download_url; BlobSha=$item.sha }
 }
 
 function Save-PolicyBackup {
@@ -86,7 +154,7 @@ try {
         exit 0
     }
 
-    Write-Log "Checking GitHub image repository $RepositoryOwner/$RepositoryName ($Branch)."
+    Write-Log "Checking GitHub wallpaper repository $RepositoryOwner/$RepositoryName ($Branch)."
     $selected=Get-SelectedImage
     $localPath=Join-Path $CacheDirectory $selected.Name
     Write-Log "Selected image: $($selected.Name) (GitHub blob $($selected.BlobSha))."
