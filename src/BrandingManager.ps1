@@ -237,3 +237,4 @@ try {
 catch {
     Write-Log $_.Exception.Message 'ERROR'
     exit 1
+}
