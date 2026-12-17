@@ -235,6 +235,7 @@ try {
     exit 0
 }
 catch {
-    Write-Log $_.Exception.Message 'ERROR'
+    Write-Log ("ERROR at line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message) 'ERROR'
+    if ($_.ScriptStackTrace) { Write-Log $_.ScriptStackTrace 'ERROR' }
     exit 1
 }
