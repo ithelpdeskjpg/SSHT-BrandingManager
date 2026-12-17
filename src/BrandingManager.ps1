@@ -129,6 +129,15 @@ function Get-SelectedImage {
         }
     } catch {
         Write-Log "Schedule unavailable or invalid: $($_.Exception.Message). Using lockscreen.png fallback." 'WARN'
+        if ($_.InvocationInfo -and $_.InvocationInfo.ScriptLineNumber) {
+            Write-Log ("Schedule error at line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber,$_.InvocationInfo.Line) 'WARN'
+        }
+        if ($_.ScriptStackTrace) {
+            Write-Log ("Schedule error stack: {0}" -f $_.ScriptStackTrace) 'WARN'
+        }
+        if ($_.Exception.InnerException) {
+            Write-Log ("Schedule inner exception: {0}" -f $_.Exception.InnerException.Message) 'WARN'
+        }
         $chosenName = 'lockscreen.png'
     }
 
