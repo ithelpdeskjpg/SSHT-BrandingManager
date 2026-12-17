@@ -42,10 +42,18 @@ function Test-CampaignActive {
 
     $startMonthDay = $start.ToString('MM-dd')
     $endMonthDay = $end.ToString('MM-dd')
-    foreach ($year in @($Today.Year - 1,$Today.Year)) {
-        $candidateStart = [datetime]::ParseExact("$year-$startMonthDay",'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
-        $endYear = if ($endMonthDay -lt $startMonthDay) { $year + 1 } else { $year }
-        $candidateEnd = [datetime]::ParseExact("$endYear-$endMonthDay",'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    # Check campaigns whose start date falls in the previous or current calendar year.
+    # Use DateTime.AddYears rather than arithmetic inside an array expression.
+    $previousYear = $Today.AddYears(-1).Year
+    $currentYear = $Today.Year
+    foreach ($year in @([int]$previousYear,[int]$currentYear)) {
+        $candidateStart = [datetime]::ParseExact(('{0}-{1}' -f $year,$startMonthDay),'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+        if ($endMonthDay -lt $startMonthDay) {
+            $endYear = [int]$year + 1
+        } else {
+            $endYear = [int]$year
+        }
+        $candidateEnd = [datetime]::ParseExact(('{0}-{1}' -f $endYear,$endMonthDay),'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
         if ($Today -ge $candidateStart -and $Today -le $candidateEnd) { return $true }
     }
     return $false
