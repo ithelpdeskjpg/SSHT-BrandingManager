@@ -54,9 +54,7 @@ function Test-CampaignActive {
 function Get-SelectedImage {
     $rootUri = "https://api.github.com/repos/$RepositoryOwner/$RepositoryName/contents?ref=$Branch"
 
-    # Read the raw JSON response and explicitly convert the root JSON array.
-    # This avoids treating a nested array as one item (which can join all names
-    # into a single string when accessing the .name property).
+    # Parse the raw JSON response so each root array entry is handled separately.
     $listingResponse = Invoke-WebRequest -Uri $rootUri -Headers $ApiHeaders -Method Get -UseBasicParsing
     $parsedListing = ConvertFrom-Json -InputObject $listingResponse.Content
     if ($null -eq $parsedListing) { throw 'GitHub repository listing returned an empty response.' }
@@ -70,17 +68,24 @@ function Get-SelectedImage {
     Write-Log "GitHub listing parsed as $($items.Count) individual entries."
 
     foreach ($item in $items) {
-        if ($null -eq $item) { continue }
-        if ([string]$item.type -ne 'file') { continue }
-
+        if ($null -eq $item -or [string]$item.type -ne "file") { continue }
         $fileName = [string]$item.name
         if ([string]::IsNullOrWhiteSpace($fileName) -or $fileName -match '[\\/]') {
-            Write-Log "Ignoring invalid repository filename entry: '$fileName'." 'WARN'
+            Write-Log "Ignoring invalid repository filename entry: [$fileName]." "WARN"
             continue
         }
+        if ($fileName -notmatch '\.(png|jpe?g|bmp|json|md)$') {
+            Write-Log "Ignoring unexpected repository file type: [$fileName]." "WARN"
+        }
+        $files[$fileName] = $item
+    }
 
-        if ($fileName -notmatch '\\.(png|jpe?g|bmp|json|md)
-
+    $returnedNames = @($files.Keys | Sort-Object)
+    if ($returnedNames.Count -gt 0) {
+        Write-Log "GitHub files returned: $($returnedNames -join ", ")"
+    } else {
+        Write-Log "GitHub repository listing contained no usable file entries." "WARN"
+    }
     $scheduleUri = "https://raw.githubusercontent.com/$RepositoryOwner/$RepositoryName/$Branch/schedule.json"
     try {
         $schedule = Invoke-RestMethod -Uri $scheduleUri -Headers @{ 'User-Agent'='SSHT-BrandingManager' } -Method Get
