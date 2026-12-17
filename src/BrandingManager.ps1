@@ -95,8 +95,8 @@ try {
     $cachedHash=$null
     if (Test-Path -LiteralPath $StateKey) {
         $state=Get-ItemProperty -LiteralPath $StateKey
-        $cachedBlobSha=$state.GitHubBlobSha
-        $cachedHash=$state.SHA256
+        if ($state.PSObject.Properties.Name -contains 'GitHubBlobSha') { $cachedBlobSha=$state.GitHubBlobSha }
+        if ($state.PSObject.Properties.Name -contains 'SHA256') { $cachedHash=$state.SHA256 }
     }
     $cacheValid=$false
     if (Test-Path -LiteralPath $localPath) {
@@ -113,7 +113,10 @@ try {
 
     $hash=(Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $policyImage=$null
-    if (Test-Path -LiteralPath $PolicyKey) { $policyImage=(Get-ItemProperty -LiteralPath $PolicyKey -Name LockScreenImage -ErrorAction SilentlyContinue).LockScreenImage }
+    if (Test-Path -LiteralPath $PolicyKey) {
+        $policyKeyItem=Get-Item -LiteralPath $PolicyKey
+        if ($policyKeyItem.GetValueNames() -contains 'LockScreenImage') { $policyImage=$policyKeyItem.GetValue('LockScreenImage') }
+    }
     if ($cachedHash -eq $hash -and $policyImage -eq $localPath -and (Test-Path -LiteralPath $localPath)) {
         Write-Log 'Already applied. Hash and policy match; no policy changes required.'
     } else {
