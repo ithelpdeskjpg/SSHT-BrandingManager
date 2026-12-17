@@ -20,11 +20,11 @@ $ApiHeaders = @{ 'User-Agent'='SSHT-BrandingManager'; 'Accept'='application/vnd.
 function Write-Log {
     param([string]$Message,[ValidateSet('INFO','WARN','ERROR')][string]$Level='INFO')
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$Level,$Message
-    Write-Output $line
+    Write-Information $line -InformationAction Continue
     try {
         if (-not (Test-Path -LiteralPath $CacheDirectory)) { New-Item -Path $CacheDirectory -ItemType Directory -Force | Out-Null }
         Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
-    } catch { Write-Output "WARN: Log write failed: $($_.Exception.Message)" }
+    } catch { Write-Information "WARN: Log write failed: $($_.Exception.Message)" -InformationAction Continue }
 }
 
 function Get-NZToday {
