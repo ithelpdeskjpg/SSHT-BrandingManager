@@ -33,12 +33,12 @@ function Get-SelectedImage {
     $priority = @()
     foreach ($item in $images) {
         if ($item.name -match '^(\d+)-.+\.(png|jpe?g|bmp)$') {
-            $priority += [pscustomobject]@{ Name=$item.name; Number=[long]$Matches[1]; Url=$item.download_url }
+            $priority += [pscustomobject]@{ Name=$item.name; Number=[long]$Matches[1]; Url=$item.download_url; BlobSha=$item.sha }
         }
     }
     if ($priority.Count -gt 0) { return ($priority | Sort-Object Number,Name | Select-Object -First 1) }
     $fallback = $images | Where-Object { $_.name -ieq 'lockscreen.png' } | Select-Object -First 1
-    if ($fallback) { return [pscustomobject]@{ Name=$fallback.name; Number=$null; Url=$fallback.download_url } }
+    if ($fallback) { return [pscustomobject]@{ Name=$fallback.name; Number=$null; Url=$fallback.download_url; BlobSha=$fallback.sha } }
     throw "No numbered priority image or lockscreen.png found in $RepositoryOwner/$RepositoryName."
 }
 
@@ -89,26 +89,33 @@ try {
     Write-Log "Checking GitHub image repository $RepositoryOwner/$RepositoryName ($Branch)."
     $selected=Get-SelectedImage
     $localPath=Join-Path $CacheDirectory $selected.Name
-    Write-Log "Selected image: $($selected.Name)"
-    if (-not (Test-Path -LiteralPath $localPath) -or $ForceDownload) {
+    Write-Log "Selected image: $($selected.Name) (GitHub blob $($selected.BlobSha))."
+
+    $cachedBlobSha=$null
+    $cachedHash=$null
+    if (Test-Path -LiteralPath $StateKey) {
+        $state=Get-ItemProperty -LiteralPath $StateKey
+        $cachedBlobSha=$state.GitHubBlobSha
+        $cachedHash=$state.SHA256
+    }
+    $cacheValid=$false
+    if (Test-Path -LiteralPath $localPath) {
+        $actualHash=(Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $cacheValid=($cachedBlobSha -eq $selected.BlobSha -and $cachedHash -eq $actualHash)
+    }
+    if (-not $cacheValid -or $ForceDownload) {
         $tempPath=$localPath+'.download'
         Invoke-WebRequest -Uri $selected.Url -OutFile $tempPath -UseBasicParsing
         if (-not (Test-Path -LiteralPath $tempPath) -or (Get-Item -LiteralPath $tempPath).Length -lt 1024) { throw 'Downloaded image is missing or unexpectedly small.' }
         Move-Item -LiteralPath $tempPath -Destination $localPath -Force
-        Write-Log 'Image downloaded to local cache.'
-    } else { Write-Log 'Local image cache exists.' }
+        Write-Log 'Image downloaded or refreshed in local cache.'
+    } else { Write-Log 'Remote GitHub blob and local SHA-256 match. Download skipped.' }
 
     $hash=(Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $oldHash=$null; $oldPath=$null
-    if (Test-Path -LiteralPath $StateKey) {
-        $state=Get-ItemProperty -LiteralPath $StateKey
-        $oldHash=$state.SHA256; $oldPath=$state.LocalPath
-    }
     $policyImage=$null
     if (Test-Path -LiteralPath $PolicyKey) { $policyImage=(Get-ItemProperty -LiteralPath $PolicyKey -Name LockScreenImage -ErrorAction SilentlyContinue).LockScreenImage }
-
-    if ($oldHash -eq $hash -and $oldPath -eq $localPath -and $policyImage -eq $localPath) {
-        Write-Log 'Already applied. Hash and policy match; no changes required.'
+    if ($cachedHash -eq $hash -and $policyImage -eq $localPath -and (Test-Path -LiteralPath $localPath)) {
+        Write-Log 'Already applied. Hash and policy match; no policy changes required.'
     } else {
         Save-PolicyBackup
         if (-not (Test-Path -LiteralPath $PolicyKey)) { New-Item -Path $PolicyKey -Force | Out-Null }
@@ -122,6 +129,7 @@ try {
     if (-not (Test-Path -LiteralPath $StateKey)) { New-Item -Path $StateKey -Force | Out-Null }
     New-ItemProperty -LiteralPath $StateKey -Name Version -Value $Version -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $StateKey -Name SelectedImage -Value $selected.Name -PropertyType String -Force | Out-Null
+    New-ItemProperty -LiteralPath $StateKey -Name GitHubBlobSha -Value $selected.BlobSha -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $StateKey -Name SHA256 -Value $hash -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $StateKey -Name LocalPath -Value $localPath -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $StateKey -Name LastApplied -Value (Get-Date).ToString('o') -PropertyType String -Force | Out-Null
